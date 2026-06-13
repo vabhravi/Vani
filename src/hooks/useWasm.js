@@ -2,9 +2,10 @@ import { useState, useEffect, useRef, useCallback } from 'react';
 
 /**
  * useWasm — Async loader for the Emscripten-generated WASM module.
- * 
+ *
  * Loads `createCoreModule` from /wasm/core.js, initializes it,
- * and exposes `ccall` / `cwrap` through a React-friendly interface.
+ * and exposes ccall, cwrap, UTF8ToString, _malloc, _free
+ * through a React-friendly interface.
  */
 export function useWasm() {
   const [status, setStatus] = useState('idle');       // idle | loading | ready | error
@@ -18,8 +19,6 @@ export function useWasm() {
       setStatus('loading');
 
       try {
-        // Dynamically import the Emscripten glue JS from /public/wasm/
-        // Vite serves files from public/ at the root path
         const script = document.createElement('script');
         script.src = '/wasm/core.js';
 
@@ -31,7 +30,6 @@ export function useWasm() {
         document.head.appendChild(script);
         await loadPromise;
 
-        // createCoreModule is now on window (from MODULARIZE + EXPORT_NAME)
         if (!window.createCoreModule) {
           throw new Error('createCoreModule not found — WASM glue did not load correctly.');
         }
@@ -64,10 +62,6 @@ export function useWasm() {
 
   /**
    * Safely call an exported C function via Emscripten's ccall.
-   * @param {string} name  — C function name (without leading _)
-   * @param {string} returnType — 'number' | 'string' | null
-   * @param {string[]} argTypes — Array of 'number' | 'string'
-   * @param {any[]} args — Actual arguments
    */
   const ccall = useCallback((name, returnType, argTypes, args) => {
     if (!moduleRef.current) {
@@ -88,11 +82,52 @@ export function useWasm() {
     return moduleRef.current.cwrap(name, returnType, argTypes);
   }, []);
 
+  /**
+   * Allocate memory on the WASM heap. Returns a pointer (number).
+   * Caller is responsible for freeing with wasmFree().
+   */
+  const wasmMalloc = useCallback((bytes) => {
+    if (!moduleRef.current) return 0;
+    return moduleRef.current._malloc(bytes);
+  }, []);
+
+  /**
+   * Free WASM heap memory.
+   */
+  const wasmFree = useCallback((ptr) => {
+    if (!moduleRef.current || !ptr) return;
+    moduleRef.current._free(ptr);
+  }, []);
+
+  /**
+   * Read a C string from the WASM heap at the given pointer.
+   */
+  const readString = useCallback((ptr) => {
+    if (!moduleRef.current || !ptr) return '';
+    return moduleRef.current.UTF8ToString(ptr);
+  }, []);
+
+  /**
+   * Write a Float32Array into WASM heap memory.
+   * Returns the pointer — caller must free it.
+   */
+  const writeF32Array = useCallback((array) => {
+    if (!moduleRef.current) return 0;
+    const bytes = array.length * 4; // 4 bytes per float32
+    const ptr = moduleRef.current._malloc(bytes);
+    moduleRef.current.HEAPF32.set(array, ptr >> 2); // ptr >> 2 = float offset
+    return ptr;
+  }, []);
+
   return {
     status,
     error,
     module: moduleRef.current,
     ccall,
     cwrap,
+    wasmMalloc,
+    wasmFree,
+    readString,
+    writeF32Array,
   };
 }
